@@ -23,7 +23,14 @@ import java.io.ObjectOutput;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import one.nio.rpc.RpcCallInfo;
+import one.nio.rpc.RpcOperation;
+import one.nio.rpc.RpcServerListener.CallKind;
+import one.nio.rpc.stream.BaseStream;
+
 public class MethodSerializer<T> extends Serializer<T> {
+    // Preserve the previous Java ObjectStreamClass UID when adding derived RPC metadata.
+    private static final long serialVersionUID = 8256802536900928698L;
     static final AtomicInteger renamedMethods = new AtomicInteger();
 
     private String holderName;
@@ -33,6 +40,7 @@ public class MethodSerializer<T> extends Serializer<T> {
 
     protected Method method;
     protected int argCount;
+    private transient RpcCallInfo rpcCallInfo;
 
     protected MethodSerializer(Method method) {
         super(Method.class);
@@ -51,6 +59,7 @@ public class MethodSerializer<T> extends Serializer<T> {
         this.method = method;
         this.argCount = args.length;
 
+        initRpcCallInfo();
         generateUid();
     }
 
@@ -83,6 +92,7 @@ public class MethodSerializer<T> extends Serializer<T> {
 
         this.method = findMatchingMethod();
         this.argCount = args.length;
+        initRpcCallInfo();
     }
 
     @Override
@@ -112,6 +122,24 @@ public class MethodSerializer<T> extends Serializer<T> {
 
     public Method method() {
         return method;
+    }
+
+    /**
+     * Returns the classification of the resolved Java method for a standard RPC request.
+     * This metadata is derived locally and is outside the serializer's wire representation.
+     * Custom serializers can resolve different targets when their {@link #method()} is invoked.
+     *
+     * @return the classification of a standard MethodSerializer, or null for a custom subclass
+     */
+    public RpcCallInfo rpcCallInfo() {
+        return rpcCallInfo;
+    }
+
+    private void initRpcCallInfo() {
+        if (getClass() == MethodSerializer.class) {
+            CallKind kind = BaseStream.class.isAssignableFrom(method.getReturnType()) ? CallKind.STREAM : CallKind.UNARY;
+            rpcCallInfo = new RpcCallInfo(RpcOperation.forMethod(method), kind);
+        }
     }
 
     @Override
