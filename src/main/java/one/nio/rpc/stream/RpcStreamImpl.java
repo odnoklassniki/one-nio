@@ -57,6 +57,15 @@ public class RpcStreamImpl<S, R> implements RpcStream, BidiStream<S, R> {
         error = true;
     }
 
+    /**
+     * Reports the stream's current invalidation state, including failures detected during close.
+     *
+     * @return true if the stream has been invalidated
+     */
+    public boolean isInvalidated() {
+        return error;
+    }
+
     // ObjectInput
 
     @Override

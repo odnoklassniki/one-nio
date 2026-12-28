@@ -37,8 +37,11 @@ public class Server implements ServerMXBean {
     private final LongAdder requestsProcessed = new LongAdder();
     private final LongAdder requestsRejected = new LongAdder();
 
-    private volatile SelectorStats selectorStats;
+    // A selector thread can read these counters while holding a session monitor.
+    private final Object selectorStatsLock = new Object();
+    private SelectorStats selectorStats;
     private volatile QueueStats queueStats;
+    private boolean shutdownPending;
 
     protected final int port;
 
@@ -126,15 +129,23 @@ public class Server implements ServerMXBean {
         Management.registerMXBean(this, "one.nio.server:type=Server,port=" + port);
     }
 
+    /**
+     * Stops the server. If cleanup fails, a subsequent call can retry it.
+     * Sessions may be visited again. Avoid reentrant calls during shutdown.
+     */
     public synchronized void stop() {
-        Management.unregisterMXBean("one.nio.server:type=Server,port=" + port);
+        boolean retry = shutdownPending;
+        if (!retry) {
+            shutdownPending = true;
+            Management.unregisterMXBean("one.nio.server:type=Server,port=" + port);
+        }
 
         cleanup.shutdown();
-
         acceptor.shutdown();
 
         for (SelectorThread selector : selectors) {
-            if (closeSessions) {
+            // A closed Java selector no longer exposes its keys. Native selectors retain their sessions.
+            if (closeSessions && (!retry || Socket.USE_NATIVE_SOCKET || selector.selector.isOpen())) {
                 for (Session session : selector.selector) {
                     session.close();
                 }
@@ -143,6 +154,7 @@ public class Server implements ServerMXBean {
         }
 
         workers.gracefulShutdown();
+        shutdownPending = false;
     }
 
     public void registerShutdownHook() {
@@ -328,14 +340,20 @@ public class Server implements ServerMXBean {
         return requestsRejected.sum();
     }
 
+    /**
+     * Resets the acceptor, selector and request counters. Cached selector statistics refresh
+     * on their usual interval.
+     */
     @Override
     public synchronized void reset() {
         acceptor.resetCounters();
 
-        for (SelectorThread selector : selectors) {
-            selector.operations = 0;
-            selector.sessions = 0;
-            selector.maxReady = 0;
+        synchronized (selectorStatsLock) {
+            for (SelectorThread selector : selectors) {
+                selector.operations = 0;
+                selector.sessions = 0;
+                selector.maxReady = 0;
+            }
         }
 
         requestsProcessed.reset();
@@ -353,25 +371,27 @@ public class Server implements ServerMXBean {
         int maxReady;
     }
 
-    private synchronized SelectorStats getSelectorStats() {
-        SelectorStats selectorStats = this.selectorStats;
+    private SelectorStats getSelectorStats() {
+        synchronized (selectorStatsLock) {
+            SelectorStats selectorStats = this.selectorStats;
 
-        long currentTime = System.currentTimeMillis();
-        if (currentTime < selectorStats.expireTime) {
+            long currentTime = System.currentTimeMillis();
+            if (currentTime < selectorStats.expireTime) {
+                return selectorStats;
+            }
+
+            selectorStats = new SelectorStats();
+            selectorStats.expireTime = currentTime + 1000;
+
+            for (SelectorThread selector : selectors) {
+                selectorStats.operations += selector.operations;
+                selectorStats.sessions += selector.sessions;
+                selectorStats.maxReady = Math.max(selectorStats.maxReady, selector.maxReady);
+            }
+
+            this.selectorStats = selectorStats;
             return selectorStats;
         }
-
-        selectorStats = new SelectorStats();
-        selectorStats.expireTime = currentTime + 1000;
-
-        for (SelectorThread selector : selectors) {
-            selectorStats.operations += selector.operations;
-            selectorStats.sessions += selector.sessions;
-            selectorStats.maxReady = Math.max(selectorStats.maxReady, selector.maxReady);
-        }
-
-        this.selectorStats = selectorStats;
-        return selectorStats;
     }
 
     private static final class QueueStats {

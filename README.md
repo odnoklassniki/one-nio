@@ -22,6 +22,7 @@ It exposes OS capabilities and selected JDK internal APIs to help high-load appl
   - [Serialization features](#serialization-features-and-limitations)
   - [Quick start](#quick-start-example)
   - [Serializer generation modes](#serializer-generation-modes)
+- [RPC server metrics](#rpc-server-metrics)
 - [More on the wiki](#more-on-the-wiki)
 
 ## Serialization
@@ -105,6 +106,29 @@ The mode can be configured with the `one.nio.serial.gen.mode` system property:
 - -Done.nio.serial.gen.mode=magic_accessor
 - -Done.nio.serial.gen.mode=method_handles
 
+
+## RPC server metrics
+
+By default, `RpcServer` collects metrics in memory and loads `RpcServerListener` providers via SPI.
+Use `server.rpcListeners().setDefaultMetricsEnabled(false)` to disable only the built-in collector.
+Pass `Collections.emptyList()` as the third constructor argument to start without listeners or SPI,
+or call `server.rpcListeners().clear()` to remove all registrations. In-flight calls keep their listeners.
+
+To track latency for one overload, record known outcomes in a thread-safe histogram at completion:
+
+```java
+RpcOperation getItem = RpcOperation.forMethod(CatalogService.class.getMethod("getItem", String.class));
+RpcServerListener.CallListener recordLatency = call -> {
+    if (call.outcome() != RpcServerListener.Outcome.UNKNOWN && getItem.equals(call.operation())) {
+        histogram.recordNanos(call.elapsedNanos());
+    }
+};
+server.rpcListeners().add(start -> recordLatency);
+```
+
+Read cumulative counts and durations via `server.rpcMetrics()` or the read-only MXBean
+`one.nio.rpc:type=RpcServerMetrics,port=<initial-port>,id=<uuid>`. `Server.reset()` leaves RPC metrics intact.
+See the Javadoc for `RpcServerListener`, `RpcCallEvent`, `RpcSession` and `RpcServerMetricsMXBean`.
 
 ## More on the wiki
 https://github.com/odnoklassniki/one-nio/wiki
